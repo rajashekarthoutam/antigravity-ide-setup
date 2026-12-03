@@ -450,6 +450,14 @@ class TestAntigravityIDESetup(unittest.TestCase):
         )
         self.assertIn("ERROR: boom", out)
 
+        timeout_out = god_mode_mcp.execute_code_sandbox(
+            "import time; time.sleep(3)", timeout_sec=1
+        )
+        self.assertIn("Sandbox Timeout", timeout_out)
+
+        repo_map = god_mode_mcp.pagerank_repo_map(str(REPO_ROOT), max_tokens=400)
+        self.assertIn("PageRank Architecture Map", repo_map)
+
         schemas = {
             json.loads(p.read_text(encoding="utf-8"))["name"]
             for p in SCHEMAS_DIR.glob("*.json")

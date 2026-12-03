@@ -6,8 +6,6 @@ Thin FastMCP Router & Public Re-Export Surface (<= 550 lines, <= 10 upfront sche
 from __future__ import annotations
 
 import ast
-import contextlib
-import io
 import json
 import os
 import re
@@ -203,44 +201,42 @@ def cache_lookup_or_store(
 
 
 @app.tool()
-def execute_code_sandbox(script: str) -> str:
+def execute_code_sandbox(script: str, timeout_sec: int = 15) -> str:
     """
-    Executes a Python script in an isolated Code-Mode namespace and returns stdout.
-    Imports `tools_api/*` and `infinite_context` cleanly while keeping raw data out of prompt context.
+    Executes a Python script in an isolated Code-Mode subprocess with a hard timeout
+    and returns stdout. Imports `tools_api/*` and `infinite_context` cleanly while
+    protecting the MCP stdio server from blocking or stdout corruption.
     """
-    buf_out = io.StringIO()
-    buf_err = io.StringIO()
-    saved_sys_path = list(sys.path)
-    saved_cwd = os.getcwd()
+    env = os.environ.copy()
+    extra_paths = [str(_BASE_DIR), str(_REPO_ROOT)]
+    existing_pp = env.get("PYTHONPATH", "").strip()
+    if existing_pp:
+        extra_paths.append(existing_pp)
+    env["PYTHONPATH"] = os.pathsep.join(extra_paths)
+
     try:
-        for extra in (str(_REPO_ROOT), str(_BASE_DIR)):
-            if extra not in sys.path:
-                sys.path.insert(0, extra)
-        ns: dict[str, Any] = {"__name__": "__main__", "__builtins__": __builtins__}
-        with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
-            try:
-                exec(compile(script, "<god_mode_sandbox>", "exec"), ns)  # noqa: S102
-            except SystemExit as exc:
-                code = exc.code if isinstance(exc.code, int) else 0
-                if code != 0:
-                    return (
-                        f"[Sandbox Execution Error (Code {code})]:\n"
-                        f"{(buf_err.getvalue() or buf_out.getvalue()).strip()}"
-                    )
-        out = buf_out.getvalue().strip()
-        err = buf_err.getvalue().strip()
+        res = subprocess.run(
+            [sys.executable, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=max(1, int(timeout_sec)),
+            check=False,
+            **subprocess_kwargs(),
+        )
+        out = res.stdout.strip()
+        err = res.stderr.strip()
+        if res.returncode != 0:
+            detail = err or out or f"exit code {res.returncode}"
+            return f"[Sandbox Execution Error (Code {res.returncode})]:\n{detail}"
         if err and not out:
             return err
         return out or "[Sandbox executed successfully with no stdout]"
+    except subprocess.TimeoutExpired:
+        return f"[Sandbox Timeout: Script exceeded {timeout_sec} second limit]"
     except Exception:
         tb = traceback.format_exc().strip()
         return f"[Sandbox Execution Error]:\n{tb}"
-    finally:
-        sys.path[:] = saved_sys_path
-        try:
-            os.chdir(saved_cwd)
-        except OSError:
-            pass
 
 
 @app.tool()

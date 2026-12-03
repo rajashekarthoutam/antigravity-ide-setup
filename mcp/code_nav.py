@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -72,8 +73,15 @@ _SKIP_DIRS = {
     "target",
     "__pycache__",
     ".agents",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".system_generated",
     "bin",
+    "brain",
+    "checkpoints",
     "obj",
+    "portable-packages",
     ".idea",
     ".vscode",
 }
@@ -354,6 +362,8 @@ def pagerank_repo_map(root_dir: str = ".", max_tokens: int = 1024) -> str:
     a strict token budget (default 1,024 tokens).
     """
     root = Path(root_dir).resolve()
+    deadline = time.monotonic() + 8.0
+    max_files = 250
     file_map: dict[str, Path] = {}
     graph: dict[str, list[str]] = {}
 
@@ -365,24 +375,33 @@ def pagerank_repo_map(root_dir: str = ".", max_tokens: int = 1024) -> str:
                 rel = str(fp.relative_to(root)).replace("\\", "/")
                 file_map[rel] = fp
                 graph[rel] = []
+                if len(file_map) >= max_files or time.monotonic() >= deadline:
+                    break
+        if len(file_map) >= max_files or time.monotonic() >= deadline:
+            break
 
     if not file_map:
         return f"No matching source code files found in {root_dir}."
 
     ast_grep_bin = shutil.which("ast-grep")
+    ast_grep_budget = 15
     file_signatures: dict[str, list[str]] = {}
+    stems = {r: Path(r).stem.lower() for r in file_map if len(Path(r).stem) >= 3}
     for rel, fp in file_map.items():
+        if time.monotonic() >= deadline:
+            break
         try:
             sigs: list[str] = []
             if fp.suffix.lower() == ".py":
                 sigs = [it["signature"] for it in _python_outline_items(fp)]
-            elif ast_grep_bin:
+            elif ast_grep_bin and ast_grep_budget > 0:
+                ast_grep_budget -= 1
                 res = subprocess.run(
                     [ast_grep_bin, "outline", "--json=stream", str(fp)],
                     capture_output=True,
                     text=True,
                     check=False,
-                    timeout=6,
+                    timeout=3,
                     **subprocess_kwargs(),
                 )
                 for line in res.stdout.strip().splitlines():
@@ -396,11 +415,9 @@ def pagerank_repo_map(root_dir: str = ".", max_tokens: int = 1024) -> str:
                         continue
             file_signatures[rel] = sigs
             content = fp.read_text(encoding="utf-8", errors="ignore").lower()
-            for other_rel in file_map:
-                if other_rel != rel:
-                    stem = Path(other_rel).stem.lower()
-                    if stem in content:
-                        graph[rel].append(other_rel)
+            for other_rel, stem in stems.items():
+                if other_rel != rel and stem in content:
+                    graph[rel].append(other_rel)
         except Exception:
             continue
 
