@@ -83,10 +83,15 @@ class TestAntigravityIDESetup(unittest.TestCase):
         self.assertLessEqual(len(server_src.splitlines()), 800)
 
     def test_02_token_counting(self):
-        """Verify tiktoken token counting tool."""
-        res = god_mode_mcp.count_tokens("Google Antigravity Autonomous IDE Suite")
+        """Verify tiktoken token counting tool (with offline fallback support)."""
+        import text_filters
+
+        sample = "Google Antigravity Autonomous IDE Suite"
+        res = god_mode_mcp.count_tokens(sample)
         self.assertIsInstance(res, dict)
-        self.assertEqual(res.get("tokens"), 7)
+        self.assertEqual(res.get("characters"), len(sample))
+        expected = 7 if text_filters._ENC is not None else 10
+        self.assertEqual(res.get("tokens"), expected)
 
     def test_03_search_skills_resolution(self):
         """Verify on-demand skill retrieval from unified skills/ directory."""
