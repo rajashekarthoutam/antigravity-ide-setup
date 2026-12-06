@@ -103,6 +103,19 @@ class TestAntigravityIDESetup(unittest.TestCase):
         self.assertIn("Found", res_docker)
         self.assertIn("docker-patterns", res_docker)
 
+    def test_03b_route_task_resolution(self):
+        """Verify route_task returns top matching skills and agents cleanly."""
+        res = god_mode_mcp.route_task("python security review", limit=2)
+        self.assertGreaterEqual(len(res["skills"]), 1)
+        self.assertGreaterEqual(len(res["agents"]), 1)
+        self.assertLessEqual(len(res["skills"]), 2)
+        self.assertLessEqual(len(res["agents"]), 2)
+        self.assertEqual(god_mode_mcp.route_task("")["skills"], [])
+        self.assertEqual(god_mode_mcp.route_task("   ", limit=True)["agents"], [])
+        syn_res = god_mode_mcp.route_task("speed up sql", limit=2)
+        self.assertGreaterEqual(len(syn_res["skills"]), 1)
+        self.assertGreaterEqual(len(syn_res["agents"]), 1)
+
     def test_04_system1_triage_interception(self):
         """Verify local CPU System-1 triage distilled root cause."""
         noisy_traceback = """

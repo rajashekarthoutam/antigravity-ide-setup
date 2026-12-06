@@ -69,6 +69,7 @@ from ops_helpers import (  # noqa: F401
     clear_chat_history,
     guardrail_scan_dir,
     llmtrim_compress,
+    route_task as _route_task_impl,
     ruff_fix_preflight,
     run_health_doctor,
     to_toon,
@@ -318,6 +319,12 @@ def search_memories(query: str, user_id: str = "default", max_tokens: int = 50) 
 def search_skills(query: str, limit: int = 5) -> str:
     """Searches installed `skills/` and `skills_vault/` catalogs on demand."""
     return _search_skills_impl(query=query, limit=limit)
+
+
+@app.tool()
+def route_task(query: str, limit: int = 2) -> dict[str, Any]:
+    """Routes a task to top matching skills and agent templates on demand."""
+    return _route_task_impl(query=query, limit=limit)
 
 
 @app.tool()

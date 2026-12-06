@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -501,4 +502,161 @@ def run_health_doctor() -> dict[str, Any]:
         "status": "OK" if res.returncode == 0 else "WARN",
         "exit_code": res.returncode,
         "summary": res.stdout.splitlines()[-15:],
+    }
+
+
+def _resolve_catalog_roots(subdir: str) -> list[Path]:
+    """Locate skill/agent catalog directories, honoring GOD_MODE_HOME precedence."""
+    home_cfg = resolve_home_dir() / "config"
+    candidates = [home_cfg / subdir]
+    if subdir == "skills":
+        candidates.append(home_cfg / "skills_vault")
+    if not os.environ.get("GOD_MODE_HOME", "").strip():
+        candidates.insert(0, _REPO_ROOT / subdir)
+    else:
+        candidates.append(_REPO_ROOT / subdir)
+
+    roots: list[Path] = []
+    for d in candidates:
+        try:
+            resolved = d.resolve()
+            if resolved.exists() and resolved not in roots:
+                roots.append(resolved)
+        except OSError:
+            continue
+    return roots
+
+
+def _extract_frontmatter_desc(text: str, max_chars: int = 180) -> str:
+    """Extract compact description from YAML frontmatter block if present."""
+    fm = re.match(r"\A---\s*\n(.*?)\n---", text, re.DOTALL)
+    if not fm:
+        return ""
+    m = re.search(r"(?m)^description:\s*(.+)$", fm.group(1))
+    if not m:
+        return ""
+    desc = m.group(1).strip().strip("'\"")
+    if desc in (">", "|", ">-", "|-"):
+        lines = []
+        after = fm.group(1)[m.end() :].splitlines()
+        for ln in after:
+            if ln.startswith((" ", "\t")) and ln.strip():
+                lines.append(ln.strip())
+            elif ln.strip():
+                break
+        desc = " ".join(lines)
+    return desc[:max_chars].rstrip()
+
+
+_ROUTE_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "sql": ("postgres", "mysql", "database", "query"),
+    "db": ("database", "postgres", "mysql", "prisma"),
+    "speed": ("performance", "latency", "optimizer", "cache"),
+    "slow": ("performance", "latency", "optimizer", "token"),
+    "bug": ("debug", "debugger", "error", "fix"),
+    "crash": ("debug", "debugger", "failure", "error"),
+    "auth": ("security", "review", "audit"),
+    "xss": ("security", "frontend", "audit"),
+    "ui": ("frontend", "design", "react", "accessibility"),
+    "a11y": ("accessibility", "frontend"),
+    "k8s": ("kubernetes", "docker", "container"),
+    "py": ("python", "pytest", "ruff"),
+    "ts": ("typescript", "react", "nextjs"),
+    "js": ("javascript", "react", "node"),
+    "test": ("testing", "tdd", "e2e", "verification"),
+    "deploy": ("deployment", "docker", "kubernetes", "uncloud"),
+}
+
+_CATALOG_CACHE: dict[tuple[str, tuple[str, ...]], list[dict[str, Any]]] = {}
+
+
+def _load_catalog_docs(roots: list[Path], pattern: str) -> list[dict[str, Any]]:
+    """Load and cache tokenized catalog entries for BM25 scoring."""
+    cache_key = (pattern, tuple(str(r) for r in roots))
+    if cache_key in _CATALOG_CACHE:
+        return _CATALOG_CACHE[cache_key]
+    seen: set[str] = set()
+    docs: list[dict[str, Any]] = []
+    for root in roots:
+        for fpath in root.rglob(pattern):
+            if pattern == "*.md" and fpath.name.upper() == "README.MD":
+                continue
+            name = fpath.parent.name if fpath.name == "SKILL.md" else fpath.stem
+            key = name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            head = fpath.read_text(encoding="utf-8", errors="ignore")[:1800]
+            desc = _extract_frontmatter_desc(head)
+            name_toks = re.findall(r"[a-z0-9]+", key)
+            desc_toks = re.findall(r"[a-z0-9]+", desc.lower())
+            body_toks = re.findall(r"[a-z0-9]+", head.lower())
+            docs.append({
+                "name": name,
+                "desc": desc,
+                "path": str(fpath.resolve()),
+                "tf": {
+                    t: name_toks.count(t) * 3 + desc_toks.count(t) * 2 + body_toks.count(t)
+                    for t in set(name_toks + desc_toks + body_toks)
+                },
+                "len": len(name_toks) * 3 + len(desc_toks) * 2 + len(body_toks) or 1,
+            })
+    _CATALOG_CACHE[cache_key] = docs
+    return docs
+
+
+def _score_catalog(roots: list[Path], pattern: str, q_terms: list[str], limit: int) -> list[dict[str, Any]]:
+    """Score catalog entries using Okapi BM25 + domain synonym expansion."""
+    docs = _load_catalog_docs(roots, pattern)
+    if not docs:
+        return []
+
+    weighted_q: dict[str, float] = {}
+    for t in q_terms:
+        weighted_q[t] = max(weighted_q.get(t, 0.0), 1.0)
+        for syn in _ROUTE_SYNONYMS.get(t, ()):
+            weighted_q[syn] = max(weighted_q.get(syn, 0.0), 0.5)
+
+    n_docs = len(docs)
+    avg_dl = sum(d["len"] for d in docs) / n_docs
+    k1, b = 1.5, 0.75
+    hits: list[tuple[float, str, str, str]] = []
+
+    df = {t: sum(1 for d in docs if t in d["tf"]) for t in weighted_q}
+    for d in docs:
+        score = 0.0
+        for t, q_w in weighted_q.items():
+            tf = d["tf"].get(t, 0)
+            if tf == 0:
+                continue
+            idf = math.log((n_docs - df[t] + 0.5) / (df[t] + 0.5) + 1.0)
+            denom = tf + k1 * (1.0 - b + b * (d["len"] / avg_dl))
+            score += q_w * idf * ((tf * (k1 + 1.0)) / denom)
+        if score > 0.0:
+            hits.append((round(score, 3), d["name"], d["desc"], d["path"]))
+
+    hits.sort(key=lambda x: (-x[0], x[1].lower()))
+    return [{"name": n, "description": d, "path": p, "score": s} for s, n, d, p in hits[:limit]]
+
+
+def route_task(query: str, limit: int = 2) -> dict[str, Any]:
+    """Route a task to top matching vaulted skills and agent templates in one call."""
+    if not isinstance(query, str) or not query.strip():
+        return {"query": "", "skills": [], "agents": []}
+    if isinstance(limit, bool):
+        safe_limit = 2
+    else:
+        try:
+            safe_limit = max(1, min(int(limit), 10))
+        except (TypeError, ValueError):
+            safe_limit = 2
+
+    q_terms = re.findall(r"[a-z0-9]+", query.lower())
+    if not q_terms:
+        return {"query": query.strip(), "skills": [], "agents": []}
+
+    return {
+        "query": query.strip(),
+        "skills": _score_catalog(_resolve_catalog_roots("skills"), "SKILL.md", q_terms, safe_limit),
+        "agents": _score_catalog(_resolve_catalog_roots("agents"), "*.md", q_terms, safe_limit),
     }
