@@ -1,0 +1,21 @@
+{
+  "name": "route_task",
+  "description": "Routes a task to top matching skills and agent templates on demand.",
+  "parameters": {
+    "properties": {
+      "query": {
+        "title": "Query",
+        "type": "string"
+      },
+      "limit": {
+        "default": 2,
+        "title": "Limit",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "type": "object"
+  }
+}
